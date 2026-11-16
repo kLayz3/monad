@@ -321,17 +321,6 @@ constexpr bool IsValid(const std::array<T,N>& bounds) noexcept {
 	return std::isfinite(bounds[N-2]) and std::isfinite(bounds[N-1]);
 }
 
-/* All argument must be finite to pass the predicate. */
-template<typename... Ts>
-constexpr bool isfinite(Ts&&... ts) noexcept { 
-	static_assert(
-		(std::is_arithmetic_v<
-			std::remove_reference_t<Ts>
-		> && ...),
-		"Types passed must be arithmetic, basic types.");
-	return (std::isfinite(ts) && ...);
-}
-
 template<typename T>
 constexpr double clamp(const T& value, const std::array<T,2>& bounds) noexcept(
 	noexcept(value < bounds[0])

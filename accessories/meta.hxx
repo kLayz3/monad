@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdexcept>
+#include <cmath>
 #include <type_traits>
 #include <array>
 #include <iterator>
@@ -477,7 +478,6 @@ template<typename T,
 	return -1;
 }
 
-namespace detail {
 template<typename Ordering>
 constexpr bool is_ordered(Ordering&& )  noexcept { return true; }
 template<typename Ordering, typename T>
@@ -488,7 +488,6 @@ constexpr bool is_ordered(Ordering&& o, T&& a0, U&& a1, Rest&&... rest) {
     return ( o(std::forward<T>(a0), a1) )
         && is_ordered(o, std::forward<U>(a1), std::forward<Rest>(rest)...);
 }
-}; // namespace detail
 
 /* Check that a sequence of arguments: a0,a1,a2,... aN is strictly ascending:
  * a0 < a1 < a2 < ... < aN . Requires less-than < operator*/
@@ -499,7 +498,7 @@ template<
 		!(meta::is_range<remove_cvref_t<Ts>>::value || ...)
 	>* = nullptr
 > constexpr bool is_strictly_ascending(Ts&&... ts) {
-    return detail::is_ordered(
+    return is_ordered(
         [](const auto& lhs, const auto& rhs) -> bool { return lhs < rhs; },
         std::forward<Ts>(ts)...
     );
@@ -513,7 +512,7 @@ template<
 		!(meta::is_range<remove_cvref_t<Ts>>::value || ...)
 	>* = nullptr
 > constexpr bool is_strictly_descending(Ts&&... ts) {
-    return detail::is_ordered(
+    return is_ordered(
         [](const auto& lhs, const auto& rhs) -> bool { return lhs > rhs; },
         std::forward<Ts>(ts)...
     );
@@ -565,6 +564,28 @@ constexpr bool contains(
 	const auto last = std::end(container);
 
 	return std::find(first, last, probe) != last;
+}
+
+/* All argument must be finite to pass the predicate. */
+template<typename... Ts>
+constexpr bool isfinite(Ts&&... ts) noexcept {
+	static_assert((std::is_arithmetic_v<remove_cvref_t<Ts>> && ...),
+		"Types passed must be arithmetic, basic types.");
+	return (std::isfinite(ts) && ...);
+}
+
+template<typename... Ts>
+constexpr bool is_non_negative(Ts&&... ts) noexcept {
+	static_assert((std::is_floating_point_v<remove_cvref_t<Ts>> && ...),
+		"Passed-in types must be floating point.");
+	return ((std::isfinite(ts) && ts >= 0.0) && ...);
+}
+
+template<typename... Ts>
+constexpr bool is_positive(Ts&&... ts) noexcept {
+	static_assert((std::is_floating_point_v<remove_cvref_t<Ts>> && ...),
+		"Passed-in types must be floating point.");
+	return ((std::isfinite(ts) && ts > 0.0) && ...);
 }
 
 } // namespace mnd
