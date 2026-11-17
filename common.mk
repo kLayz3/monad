@@ -1,7 +1,8 @@
 # Optionally include this file into your main Makefile
 
 CXXFLAGS += -DPOOL_MAX_THREADS_=$(shell nproc) \
-            -DPROG_PATH=\"$(shell pwd -P)\"
+            -DPROG_PATH=\"$(shell pwd -P)\" \
+			-Wall -Wextra
 
 # Logic to accept both build= and BUILD= as build-type variable..
 ifneq ($(origin build),undefined)
