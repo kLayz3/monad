@@ -47,12 +47,11 @@ MND_INCLUDE_DIR := $(MONAD_DIR)/indicators/include
 
 CXXFLAGS += -I$(MND_INCLUDE_DIR)
 
-# MONAD defines in its namespace ostream& operator<< overloads for all STL containers.
-# The following define marks the mnd::operator<< eligible for unqualified lookup.
-# NOTE: if you use a specialized library or self-roll some of the overloads, then compiler *will*
-# complain, as it won't be able to unambiguously resolve it.
-
-CXXFLAGS += -DMND_EXPORT_OSTREAM_G_NAMESPACE
+# MONAD defines in its namespace a nested literals:: ns, where
+# different literal conversions live. This exports them to the global NS.
+# Literals include:
+#   - _rgb   for fmt::rgb conversion from hex-code.
+CXXFLAGS += -DMND_EXPORT_LITERALS
 
 .PHONY: info
 info:

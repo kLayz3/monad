@@ -24,13 +24,14 @@
 
 #include <cmath>
 #include <cstdint>
-#include <cstdarg>
+#include <csignal>
 #include <cstdlib>
 #include <cstdio>
 #include <cassert>
 
 #include <iostream>
 #include <string>
+#include <string_view>
 #include <sstream>
 #include <memory>
 #include <type_traits>
@@ -134,29 +135,15 @@ inline std::thread::id main_thread_id = std::this_thread::get_id();
 #define WARN_WITH_STACKTRACE(...) \
 	do { \
 		WARN(__VA_ARGS__); \
-		fputc('\n', stderr); \
-		std::cerr << ::mnd::stacktrace(); \
-	} while(0)
-
-#define WARN_ASYNC(...) \
-	do { \
-		const char* msg_ = ::mnd::msg("\n" KGRN "%s" KNRM ":" KCYN "%d" KNRM " => ", __FILE_NAME__, __LINE__); \
-		::mnd::safe_write(STDERR_FILENO, msg_, strlen(msg_)); \
-		const char* msg_v_ = ::mnd::msg(__VA_ARGS__); \
-		::mnd::safe_write(STDERR_FILENO, msg_v_, strlen(msg_v_)); \
+		::fmt::print(stderr, "\n{}", ::mnd::stacktrace()); \
 	} while(0)
 
 #ifdef MND_DEBUG_ENABLED
 #	define MND_ASSERT(expr) \
 		do { \
 			if(!(expr)) { \
-				std::cerr \
-					<< "Assertion failed: " #expr \
-					<< "\nFile: " << __FILE__  \
-					<< ":" << __LINE__ \
-					<< "\n\nStacktrace:\n" \
-					<< ::mnd::stacktrace() \
-					<< std::endl; \
+				::fmt::print(stderr, "Assertion failed: {}\nFile: {}:{}\n\nStacktrace:\n{}\n", \
+					#expr, __FILE__, __LINE__, ::mnd::stacktrace()); \
 				std::abort(); \
 			} \
 		} while(0)
@@ -169,7 +156,7 @@ inline std::thread::id main_thread_id = std::this_thread::get_id();
 #else
 
 #	define MND_ASSERT(expr) assert(expr)
-		
+
 #endif // ifdef MND_DEBUG_ENABLED
 
 
@@ -690,14 +677,8 @@ struct MeanVar {
 	operator std::pair<T,T>() const noexcept { return { mean, var }; }
 	operator std::array<T,2>() const noexcept { return { mean, var }; }
 
-	friend std::ostream& operator<<(std::ostream& os, const MeanVar& rhs) {
-		return os << rhs.mean << " ± " << std::sqrt( rhs.var );
-	}
-
 	std::string string() const {
-		std::stringstream ss;
-		ss << *this;
-		return ss.str();
+		return fmt::format("{:.6g}", *this);
 	}
 	std::string lstring() const {
 		std::stringstream ss;
@@ -714,9 +695,6 @@ struct StatisticalPoint {
 	static_assert(std::is_arithmetic_v<W>, "Weight type must be arithmetic.");
 	T value;
 	W weight;
-	friend std::ostream& operator<<(std::ostream& os, const StatisticalPoint& point) {
-		return os << '{' << point.value << "; " << point.weight << '}';
-	}
 };
 template<typename T, typename W>
 StatisticalPoint(T, W) -> StatisticalPoint<T, W>;
@@ -928,7 +906,13 @@ inline void sig_callback_handler(int signum) {
 	const char nl   = '\n';
 	mnd::safe_write(STDERR_FILENO, &nl, 1);
 	mnd::safe_write(STDERR_FILENO, show, sizeof show - 1);
-	WARN_ASYNC("Caught abort/seg signal [%d].\n", signum);
+	std::string_view message = "Caught signal.\n";
+	switch(signum) {
+		case SIGINT:  message = "Caught SIGINT.\n"; break;
+		case SIGABRT: message = "Caught SIGABRT.\n"; break;
+		case SIGSEGV: message = "Caught SIGSEGV.\n"; break;
+	}
+	mnd::safe_write(STDERR_FILENO, message.data(), message.size());
 	_exit(128 + signum);
 }
 
@@ -943,6 +927,28 @@ constexpr std::size_t CL =
 	;
 
 } // namespace mnd
+
+template<typename T>
+struct fmt::formatter<mnd::MeanVar<T>> : fmt::formatter<T> {
+	template<typename Context>
+	auto format(const mnd::MeanVar<T>& value, Context& ctx) const {
+		auto out = fmt::formatter<T>::format(value.mean, ctx);
+		ctx.advance_to(fmt::format_to(out, " ± "));
+		return fmt::formatter<T>::format(std::sqrt(value.var), ctx);
+	}
+};
+template<typename T, typename W>
+struct fmt::formatter<mnd::StatisticalPoint<T,W>>
+	: fmt::formatter< std::common_type_t<T,W> >
+{
+	using C = typename std::common_type_t<T,W>;
+	template<typename Context>
+	auto format(const mnd::StatisticalPoint<T,W>& point, Context& ctx) const {
+		auto out = fmt::formatter<C>::format(point.value, ctx);
+		ctx.advance_to(fmt::format_to(out, "; "));
+		return fmt::formatter<C>::format(point.weight, ctx);
+	}
+};
 
 struct TOnceBase {
 	TOnceBase() { TH1::AddDirectory(kFALSE); }
@@ -1103,12 +1109,12 @@ public:
 	}
 
 	Int_t Write(TFile* f = nullptr, const char* name = "") override {
-		if(!name) ERROR("%s [[ %s ]]. Don't pass nullptr for name arg in TOnce::Write.", _name.c_str(), MND_SELF_TYPE_CSTR);
+		if(!name) ERROR("{} [[ {} ]]. Don't pass nullptr for name arg in TOnce::Write.", _name, MND_SELF_TYPE_NAME);
 		if(!f || f->IsZombie() || !f->IsOpen()) {
 			f = gDirectory->GetFile();
 			if(!f || f->IsZombie() || !f->IsOpen())
-				ERROR("%s [[ %s ]] (label: \'%s\') : output ROOT file not supplied or invalid and gDirectory holds no open valid file. (f=0x%016lx)",
-					_name.c_str(), MND_SELF_TYPE_CSTR, name, (uintptr_t)f);
+				ERROR("{} [[ {} ]] (label: \'{}\') : output ROOT file not supplied or invalid and gDirectory holds no open valid file. (f=0x{:016x})",
+					_name, MND_SELF_TYPE_NAME, name, (uintptr_t)f);
 		}
 
 		if constexpr(std::is_base_of_v<TObject, T>)
@@ -1122,10 +1128,11 @@ public:
 		if(!name || ! *name) ERROR("Unnamed TOnce<T> object while trying to load from a file.");
 		
 		if(!f || f->IsZombie() || !f->IsOpen())
-			ERROR("(%s) (target: \'%s\') tried to open the file, but didn't receive a handle and also gDirectory holds no open valid file.", _name.c_str(), target);
+			ERROR("({}) (target: \'{}\') tried to open the file, but didn't receive a handle and also gDirectory holds no open valid file.", _name, target);
 
 		auto tmp = std::unique_ptr<T>( f->Get<T>(name) );
-		if(!tmp) ERROR("(%s) - asked for " EMPH(%s) " name as key to a static object, got back nullptr.", _name.c_str(), name);
+		if(!tmp) ERROR("({}) - asked for {} name as key to a static object, got back nullptr.",
+			_name, styled(name, mnd::style::bold_yellow));
 		
 		if constexpr(std::is_base_of_v<TH1, T>) {
 			tmp->SetDirectory(nullptr);
@@ -1200,8 +1207,8 @@ public:
 		const auto* cvt = dynamic_cast<const TOnce<T>*>(&rhs);
 		if(!cvt) { /* Issue an error. Reason is simple: caller checks if two bases got matching names.
 		            * If yes, hard assert their types. Top level callers can decide on different naming then. */
-			ERROR("Type: '%s', wrapped type: '%s'. TOnce object name '%s'. TOnce<T>::In CopyFrom(..) - dynamic cast failed. "
-				"RHS is named '%s'. Underlying types mismatched!", MND_SELF_TYPE_CSTR, mnd::type_name<T>().c_str(),
+			ERROR("Type: '{}', wrapped type: '{}'. TOnce object name '{}'. TOnce<T>::In CopyFrom(..) - dynamic cast failed. "
+				"RHS is named '{}'. Underlying types mismatched!", MND_SELF_TYPE_NAME, mnd::type_name<T>(),
 				this->GetName(), rhs.GetName());
 		}
 
@@ -1219,13 +1226,13 @@ public:
 		const TOnce<T>* cvt = dynamic_cast<const TOnce<T>*> (&rhs);
 
 		if( !cvt)
-			ERROR("Type: %s, wrapped type: %s. TOnce object name '%s'. In Collect(..) - dynamic cast failed. "
-				"RHS is named '%s'", MND_SELF_TYPE_CSTR, mnd::type_name<T>().c_str(),
+			ERROR("Type: {}, wrapped type: {}. TOnce object name '{}'. In Collect(..) - dynamic cast failed. "
+				"RHS is named '{}'", MND_SELF_TYPE_NAME, mnd::type_name<T>(),
 				this->GetName(), rhs.GetName());
 
 		if(strcmp(this->GetName(), rhs.GetName()) != 0)
-			ERROR("Type: %s, wrapped type: %s. Trying to collect, but the objects are named differently? "
-					"[1]: %s ; [2]: %s", MND_SELF_TYPE_CSTR, mnd::type_name<T>().c_str(),
+			ERROR("Type: {}, wrapped type: {}. Trying to collect, but the objects are named differently? "
+					"[1]: {} ; [2]: {}", MND_SELF_TYPE_NAME, mnd::type_name<T>(),
 					this->GetName(), rhs.GetName());
 
 		if(_collector != nullptr)
@@ -1255,11 +1262,11 @@ public:
 		 * IDK, maybe define and catch last-resort a generic symbol:
 		 * template<typename T> void AddG_(T&, const T&) {} ? Then warn users that the code flow bounces here I guess. */
 		else {
-			ERROR("(%s) - Name: '%s' ; Underlying type '%s' doesn't define how to add or mean-up two instances, "
+			ERROR("({}) - Name: '{}' ; Underlying type '{}' doesn't define how to add or mean-up two instances, "
 					"and also its been constructed without a runtime callback. "
 					"Define a `void Add(T&, const T& )` function or pass a lambda as second argument "
 					"of 'RegisterObject(..)' (or another ctor).",
-					MND_SELF_TYPE_CSTR, this->GetName(), mnd::type_name<T>().c_str());
+					MND_SELF_TYPE_NAME, this->GetName(), mnd::type_name<T>());
 		}
 	}
 
@@ -1306,9 +1313,9 @@ void Add(std::array<T, N>& lhs, const std::array<T, N>& rhs) {
 			lhs[i] /= 2;
 		}
 		else {
-			ERROR("Underlying type '%s' has no automatic collection policy. "
+			ERROR("Underlying type '{}' has no automatic collection policy. "
 				"Provide an explicit collector for the enclosing object.",
-				mnd::type_name<T>().c_str()
+				mnd::type_name<T>()
 			);
 		}
 	}
@@ -1317,7 +1324,7 @@ template<typename T>
 void Add(std::vector<T>& lhs, const std::vector<T>& rhs) {
 	const std::size_t N = lhs.size();
 	if(N != rhs.size())
-		ERROR("Vectors non-equal sized. Sizes: lhs=%zu, rhs=%zu. Cannot safely collect them together.",
+		ERROR("Vectors non-equal sized. Sizes: lhs={}, rhs={}. Cannot safely collect them together.",
 			N, rhs.size());
 	for(std::size_t i = 0; i < N; ++i) {
 		if constexpr(mnd::meta::has_free_add_fn<T>::value) {
@@ -1337,9 +1344,9 @@ void Add(std::vector<T>& lhs, const std::vector<T>& rhs) {
 			lhs[i] /= 2;
 		}
 		else {
-			ERROR("Underlying type '%s' has no automatic collection policy. "
+			ERROR("Underlying type '{}' has no automatic collection policy. "
 				"Provide an explicit collector for the enclosing object.",
-				mnd::type_name<T>().c_str()
+				mnd::type_name<T>()
 			);
 		}
 	}
@@ -1427,14 +1434,14 @@ public:
 	template<typename U>
 	[[nodiscard]] U* RegisterObject(const char* name, std::initializer_list<typename U::value_type> il) {
 		/* Flag the owned object with `CONTAINERNAME_` prefix. */
-		std::string obj_name = mnd::sstrcat(this->GetName(), "_", name);
+		std::string obj_name = fmt::format("{}_{}", this->GetName(), name);
 		for(auto& o : _vc) {
 			if(strcmp(o->GetName(), obj_name.c_str()) == 0) {
 				TOnce<U> *dcast = dynamic_cast<TOnce<U>*>( o.get() );
 				if(!dcast)
-					ERROR("Attempted to retrieve object named '%s' from %zu-sized list of owned TOnce<..> objects."
-						"Found at address 0x%lx a 'TOnceBase' but dynamic_cast failed? Same object registered multiple times? (%s)",
-						name, _vc.size(), (uintptr_t)o.get(), MND_SELF_TYPE_CSTR);
+					ERROR("Attempted to retrieve object named '{}' from {}-sized list of owned TOnce<..> objects."
+						"Found at address 0x{:x} a 'TOnceBase' but dynamic_cast failed? Same object registered multiple times? ({})",
+						name, _vc.size(), (uintptr_t)o.get(), MND_SELF_TYPE_NAME);
 				return dcast->operator->();
 			};
 		}
@@ -1449,14 +1456,14 @@ public:
 	template<typename U>
 	[[nodiscard]] U* RegisterObject(const char* name, void (*fn)(U&, const U&), std::initializer_list<typename U::value_type> il) {
 		/* Flag the owned object with `CONTAINERNAME_` prefix. */
-		std::string obj_name = mnd::sstrcat(this->GetName(), "_", name);
+		std::string obj_name = fmt::format("{}_{}", this->GetName(), name);
 		for(auto& o : _vc) {
 			if(strcmp(o->GetName(), obj_name.c_str()) == 0) {
 				TOnce<U> *dcast = dynamic_cast<TOnce<U>*>( o.get() );
 				if(!dcast)
-					ERROR("Attempted to retrieve object named '%s' from %zu-sized list of owned TOnce<..> objects."
-						"Found at address 0x%lx a 'TOnceBase' but dynamic_cast failed? Same object registered multiple times? (%s)",
-						name, _vc.size(), (uintptr_t)o.get(), MND_SELF_TYPE_CSTR);	
+					ERROR("Attempted to retrieve object named '{}' from {}-sized list of owned TOnce<..> objects."
+						"Found at address 0x{:x} a 'TOnceBase' but dynamic_cast failed? Same object registered multiple times? ({})",
+						name, _vc.size(), (uintptr_t)o.get(), MND_SELF_TYPE_NAME);
 				return dcast->operator->(); // First registered object sets the collector
 			};
 		}
@@ -1472,14 +1479,14 @@ public:
 	template<typename U, typename... Ts>
 	[[nodiscard]] U* RegisterObject(const char* name, Ts&&... args) {
 		/* Flag the owned object with `CONTAINERNAME_` prefix. */
-		std::string obj_name = mnd::sstrcat(this->GetName(), "_", name);
+		std::string obj_name = fmt::format("{}_{}", this->GetName(), name);
 		for(auto& o : _vc) {
 			if(strcmp(o->GetName(), obj_name.c_str()) == 0) {
 				TOnce<U> *dcast = dynamic_cast<TOnce<U>*>( o.get() );
 				if(!dcast)
-					ERROR("Attempted to retrieve object named '%s' from %zu-sized list of owned TOnce<..> objects."
-						"Found at address 0x%lx a 'TOnceBase' but dynamic_cast failed? Same object registered multiple times? (%s)",
-						name, _vc.size(), (uintptr_t)o.get(), MND_SELF_TYPE_CSTR);
+					ERROR("Attempted to retrieve object named '{}' from {}-sized list of owned TOnce<..> objects."
+						"Found at address 0x{:x} a 'TOnceBase' but dynamic_cast failed? Same object registered multiple times? ({})",
+						name, _vc.size(), (uintptr_t)o.get(), MND_SELF_TYPE_NAME);
 				return dcast->operator->();
 			};
 		}
@@ -1598,9 +1605,10 @@ protected:
 
 					if(strcmp(o_item->GetName(), i_item->GetName()) == 0) {
 						o_item->CopyFrom(*i_item);
-						WARN("(dest: %s%s%s && src: %s%s%s): CopyIdenticalObjects => Object named '%s' automatically copied.\n",
-							MND_RGB_COL(241,108,255), mnd::type_name<DestinationCont>().c_str(), KNRM,
-							MND_RGB_COL(182,255,108), mnd::type_name<SourceCont>().c_str(), KNRM, o_item->GetName());
+						WARN("(dest: {} && src: {}): CopyIdenticalObjects => Object named '{}' automatically copied.\n",
+							styled(mnd::type_name<DestinationCont>(), fg(fmt::rgb{241, 108, 255})),
+							styled(mnd::type_name<SourceCont>(), fg(fmt::rgb{182, 255, 108})),
+							o_item->GetName());
 						break;
 					}
 				}
@@ -1707,8 +1715,8 @@ struct TProcessor<Out(Ins...)> : TProcessorBase {
 		std::vector<std::shared_ptr<TOnceBase>>       & lvc = out.GetMutTOnceVec();
 		const std::vector<std::shared_ptr<TOnceBase>> & rvc = rhs.out.GetTOnceVec();
 		if( lvc.size() != rvc.size() )
-			ERROR("(%s) trying to collect but output object named \'%s\' has unmatching sizes. %zu != %zu",
-				MND_SELF_TYPE_CSTR, this->out.GetName(), lvc.size(), rvc.size());
+			ERROR("({}) trying to collect but output object named \'{}\' has unmatching sizes. {} != {}",
+				MND_SELF_TYPE_NAME, this->out.GetName(), lvc.size(), rvc.size());
 		
 		for(int i=0; i<(int)lvc.size(); ++i)
 			lvc[i]->Collect( *rvc[i] );
@@ -1830,16 +1838,13 @@ public:
 		std::error_code ec;
 		auto resolved = std::filesystem::canonical(s, ec);
 		if(ec) { // Failed: ec.message() describes the error.
-			MND_THROW("Bad input file handle '%.*s', reason: %s",
-				(int)s.size(), s.empty()? "": s.data(), ec.message().c_str());
+			MND_THROW("Bad input file handle '{}', reason: {}", s, ec.message());
 		}
 		if( !std::filesystem::is_regular_file(resolved, ec) ) {
 			if(ec) {
-				MND_THROW("Cannot inspect '%s', reason: %s",
-					resolved.string().c_str(), ec.message().c_str());
+				MND_THROW("Cannot inspect '{}', reason: {}", resolved.string(), ec.message());
 			}
-			MND_THROW("Input path '%s' is not a regular file?",
-				resolved.string().c_str());
+			MND_THROW("Input path '{}' is not a regular file?", resolved.string());
 		}
 
 		const std::size_t filename_size = resolved.filename().string().size();
@@ -1861,13 +1866,13 @@ public:
 inline InputFileInfo_ g_input_file;
 
 /* A build indicator: full-debug|debug|release */
-inline constexpr const char* build_mode =
+inline const std::string build_mode =
 #if defined(MND_FULL_DEBUG_ENABLED)
-	MND_RGB_BOLD_COL(196, 30, 58) "full-debug" KNRM;
+	fmt::format("{}", styled("full-debug", fg(fmt::rgb{196, 30, 58}) | fmt::emphasis::bold));
 #elif defined(MND_DEBUG_ENABLED)
-	MND_RGB_BOLD_COL(255,124,10) "debug" KNRM;
+	fmt::format("{}", styled("debug", fg(fmt::rgb{255, 124, 10}) | fmt::emphasis::bold));
 #else
-	MND_RGB_BOLD_COL(124,255,10) "release" KNRM;
+	fmt::format("{}", styled("release", fg(fmt::rgb{124, 255, 10}) | fmt::emphasis::bold));
 #endif
 
 } // namespace mnd
@@ -2027,7 +2032,8 @@ public:
 		auto* p = std::get_if<std::unique_ptr<RExp2::RNTupleParallelWriter>>(&writer.pwriter);
 		/*^^^ type: std::unique_ptr<..> *  */
 		if(!p) ERROR("Calling clone but original processor object is either unitialized or set to wrong state. "
-				"State = %zu, 0 = Empty; 1 = Owning pointer; 2 = Raw pointer. Should be: " EMPH(1\n), writer.pwriter.index());
+			"State = {}, 0 = Empty; 1 = Owning pointer; 2 = Raw pointer. Should be: {}",
+			writer.pwriter.index(), styled("1\n", mnd::style::bold_yellow));
 		//if(this->reader.index() == 2)
 		//	ERROR("Cannot use multithreaded op with TTree readers. Not implemented yet! Compile singlethreaded please!");
 
@@ -2055,7 +2061,7 @@ public:
 	}
 	// Runtime version, can throw.
 	TProcessorBase* GetProcess(std::size_t i) {
-		if(i >= Size()) ERROR("Request for worker index outside of the tuple size.");
+		if(i >= Size()) ERROR("Request for worker index outside of the tuple size ({}>={}).", i, Size());
 		static constexpr auto table = make_getter_table(std::make_index_sequence<Size()>{});
 
 		return table[i](this);
@@ -2105,11 +2111,11 @@ public:
 
 	void Start() noexcept { /* ERROR(...) will call std::abort, so it's sane to mark it noexcept. */
 		if(_running)
-			ERROR("Start called but worker thread is still marked as running? (%s)", MND_SELF_TYPE_CSTR);
+			ERROR("Start called but worker thread is still marked as running? ({})", MND_SELF_TYPE_NAME);
 		if(int v = writer.GetValidity(); v != 0)
-			ERROR("Calling start but writer handle isn't valid (v != 0). v = 0x%02x. Check API for GetValidity().", v);
+			ERROR("Calling start but writer handle isn't valid (v != 0). v = 0x{:02x}. Check API for GetValidity().", v);
 		if(int r = mnd::GetValidity(reader); r != 0)
-			ERROR("Calling start but reader handle isn't valid (r != 0). r = 0x%02x. Check API for mnd::GetValidity().", r);
+			ERROR("Calling start but reader handle isn't valid (r != 0). r = 0x{:02x}. Check API for mnd::GetValidity().", r);
 		
 		_running = true;
 		
@@ -2180,9 +2186,9 @@ private:
 	 * holds the true unique pointer handle. */
 	void SetupWriter() {
 		if(info.out.fname.empty() || info.out.out_rnname.empty())
-			ERROR("Cannot proceed with setting up the writer if output (file,rnname) string information isn't given. (%s)", MND_SELF_TYPE_CSTR);
+			ERROR("Cannot proceed with setting up the writer if output (file,rnname) string information isn't given. ({})", MND_SELF_TYPE_NAME);
 		if(writer.ctx || writer.entry)
-			ERROR("RNTupleWriter, context or entry already given (non-null)? (%s)", MND_SELF_TYPE_CSTR);
+			ERROR("RNTupleWriter, context or entry already given (non-null)? ({})", MND_SELF_TYPE_NAME);
 
 		RExp2::RNTupleParallelWriter* pwriter_raw;
 		
@@ -2193,7 +2199,7 @@ private:
 			mnd::for_each_in_tuple(this->_proc, [this, &model](auto& p /* TProcessor<Out(In...)>) */ )
 				{
 					const char* name = p.out.GetName();
-					if(strlen(name) == 0) ERROR("Setting up the writer but an output container is unnamed. (%s)", MND_SELF_TYPE_CSTR);
+					if(strlen(name) == 0) ERROR("Setting up the writer but an output container is unnamed. ({})", MND_SELF_TYPE_NAME);
 
 					model->MakeField<typename decltype(p.out)::inner_type>( name );
 				}
@@ -2205,7 +2211,7 @@ private:
 		}
 		else { /* ... Or it can be called from the clone. Initial `Clone()` call will set the raw pointer upfront. Here just check validity. */
 			if( ! std::holds_alternative<RExp2::RNTupleParallelWriter*>(writer.pwriter) )
-				ERROR("RNTupleParallelWriter isn't the original, but clone not switched to raw pointer handle. (%s)", MND_SELF_TYPE_CSTR);
+				ERROR("RNTupleParallelWriter isn't the original, but clone not switched to raw pointer handle. ({})", MND_SELF_TYPE_NAME);
 			
 			pwriter_raw = std::get<RExp2::RNTupleParallelWriter*>(writer.pwriter);
 			if(!pwriter_raw)
@@ -2225,17 +2231,17 @@ private:
 
 	void SetupReader() {
 		if(info.in.fname.empty())
-			ERROR("Info given, but input file name empty. (%s)", MND_SELF_TYPE_CSTR);
+			ERROR("Info given, but input file name empty. ({})", MND_SELF_TYPE_NAME);
 
 		/* Reader object must be in the empty state. */
 		if(! mnd::IsEmpty(reader))
-			ERROR("Trying to setup a fresh reader, but the object is already created with index: %zu. "
-				"1 => RNReader; 2 => TTreeReader. (%s)", reader.index(), MND_SELF_TYPE_CSTR);
+			ERROR("Trying to setup a fresh reader, but the object is already created with index: {}. "
+				"1 => RNReader; 2 => TTreeReader. ({})", reader.index(), MND_SELF_TYPE_NAME);
 		
 		std::string obj_name; bool is_ttree{};
 		auto _file = std::make_unique<TFile>( info.in.fname.c_str() , "READ");
 		if(!_file || _file->IsZombie() || !_file->IsOpen())
-			ERROR("Setting up the reader but unable to make a TFile hook for \'%s\'. (%s)", info.in.fname.c_str(), MND_SELF_TYPE_CSTR);
+			ERROR("Setting up the reader but unable to make a TFile hook for \'{}\'. ({})", info.in.fname, MND_SELF_TYPE_NAME);
 
 		/* Try finding the read container. Can be either TTree or RNTuple. */
 		for(TObject* _k : *_file->GetListOfKeys()) {
@@ -2252,8 +2258,8 @@ private:
 		}
 
 		if(obj_name.empty())
-			ERROR("File %s opened fine, but cannot find a 'ROOT::RNTuple' or 'TTree' object inside? (%s)",
-				info.in.fname.c_str(), MND_SELF_TYPE_CSTR);
+			ERROR("File {} opened fine, but cannot find a 'ROOT::RNTuple' or 'TTree' object inside? ({})",
+				info.in.fname, MND_SELF_TYPE_NAME);
 		
 		_file.reset(nullptr);
 
@@ -2272,7 +2278,7 @@ private:
 							
 							if constexpr( mnd::is_base_of_template<TContainer, ContType>::value ) {
 								if(! strlen(cont.GetName()) )
-									ERROR("Input container (RN-meant) unnamed? (%s)", mnd::type_name<ContType>().c_str());
+									ERROR("Input container (RN-meant) unnamed? ({})", mnd::type_name<ContType>());
 								/* If the column has already been mapped, MakeField throws a 'RExp::RException'.
 								 * In this case, just retrieve it and map it to the inner. */
 								try {
@@ -2284,8 +2290,8 @@ private:
 										typename ContType::inner_type
 									> ( cont.GetName() );	
 								} catch(...) {
-									ERROR("Unknown exception caught? When trying to accessing RNTuple column. (%s)",
-										mnd::type_name<ContType>().c_str());
+									ERROR("Unknown exception caught? When trying to accessing RNTuple column. ({})",
+										mnd::type_name<ContType>());
 								}
 							}
 						}
@@ -2306,12 +2312,12 @@ private:
 
 			r._file = std::make_unique<TFile>( info.in.fname.c_str() , "READ");
 			if(!r._file || r._file->IsZombie() || !r._file->IsOpen())
-				ERROR("Unable to make a TFile hook for \'%s\'. (%s)", info.in.fname.c_str(), MND_SELF_TYPE_CSTR);
+				ERROR("Unable to make a TFile hook for \'{}\'. ({})", info.in.fname, MND_SELF_TYPE_NAME);
 
 			r._tree = dynamic_cast<TTree*>(r._file->Get(obj_name.c_str()));
 			if(!r._tree || r._tree->IsZombie())
-				ERROR("Unable to make a TTree hook for \'%s\'. "
-					"Even though TTree verified with name \'%s\'. (%s)", info.in.fname.c_str(), obj_name.c_str(), MND_SELF_TYPE_CSTR);
+				ERROR("Unable to make a TTree hook for \'{}\'. "
+					"Even though TTree verified with name \'{}\'. ({})", info.in.fname, obj_name, MND_SELF_TYPE_NAME);
 			
 			r._tree->SetCacheSize(64*1024*1024);
 
@@ -2331,11 +2337,11 @@ private:
 
 							if constexpr( mnd::is_base_of_template<TRawContainer, ContType>::value ) {
 								if(! strlen(cont.GetName()) )
-									ERROR("Input container (TTree-meant) unnamed? (%s)", MND_SELF_TYPE_CSTR);
+									ERROR("Input container (TTree-meant) unnamed? ({})", MND_SELF_TYPE_NAME);
 								
 								TBranch* b = r._tree->GetBranch( cont.GetName() );
-								if(!b) ERROR("File: \'%s\', TTree: \'%s\', branch \'%s\' not found. (%s)",
-									this->info.in.fname.c_str(), r._tree->GetName(), cont.GetName(), MND_SELF_TYPE_CSTR);
+								if(!b) ERROR("File: \'{}\', TTree: \'{}\', branch \'{}\' not found. ({})",
+									this->info.in.fname, r._tree->GetName(), cont.GetName(), MND_SELF_TYPE_NAME);
 								
 								using T = typename ContType::inner_type;
 								std::string c_type = mnd::type_name<T>();
@@ -2345,12 +2351,12 @@ private:
 									const char* b_type = b->GetClassName();
 
 									if(strcmp(b_type, c_type.c_str()) != 0)
-										WARN("Setting up the container '%s'. "
-											"File: '%s', TTree: '%s', branch '%s'. Types mismatch: "
-											"TTree inspection gives branch type '%s', but we're requesting type '%s'. "
-											"Is this correct? (%s)\n",
-											cont.GetName(), this->info.in.fname.c_str(), r._tree->GetName(),
-											b->GetName(), b_type, c_type.c_str(), MND_SELF_TYPE_CSTR);
+										WARN("Setting up the container '{}'. "
+											"File: '{}', TTree: '{}', branch '{}'. Types mismatch: "
+											"TTree inspection gives branch type '{}', but we're requesting type '{}'. "
+											"Is this correct? ({})\n",
+											cont.GetName(), this->info.in.fname, r._tree->GetName(),
+											b->GetName(), b_type, c_type, MND_SELF_TYPE_NAME);
 									
 									cont._inner = reinterpret_cast<T*>( *(void**)b->GetAddress() );
 								}
@@ -2380,11 +2386,11 @@ private:
 	template<typename T,
 		typename std::enable_if<mnd::is_base_of_template<TContainer, T>::value>::type* = nullptr
 	> void LoadTOnceInputs(const T& cont) {
-		const char* fname = info.in.fname.c_str();
-		auto f = std::make_unique<TFile>(fname, "READ");
-		if(!f)            ERROR("Bad input file handle: %s", fname);
-		if(f->IsZombie()) ERROR("Input file %s can be read, but is zombied. You sure path is correct? Or is it open somewhere else, or the disk is misbehaving?", fname);
-		if(!f->IsOpen())  ERROR("Input file %s can be read, but isn't opened. Is it used somewhere else?", fname);
+		const auto& fname = info.in.fname;
+		auto f = std::make_unique<TFile>(fname.c_str(), "READ");
+		if(!f)            ERROR("Bad input file handle: {}", fname);
+		if(f->IsZombie()) ERROR("Input file {} can be read, but is zombied. You sure path is correct? Or is it open somewhere else, or the disk is misbehaving?", fname);
+		if(!f->IsOpen())  ERROR("Input file {} can be read, but isn't opened. Is it used somewhere else?", fname);
 
 		if(mnd::g_loaded_containers.find(cont._name) == mnd::g_loaded_containers.end()) {
 			mnd::g_loaded_containers.insert(cont._name);
@@ -2430,7 +2436,7 @@ template <
 		pool{}, NSlice(_NSlice)
 	{
 		if(N > POOL_MAX_THREADS_)
-			WARN("TAnalysisProcess template instantiated with capacity %d, which is over-the-top capacity %d. "
+			WARN("TAnalysisProcess template instantiated with capacity {}, which is over-the-top capacity {}. "
 				"Is fine if was compiled on machine X and running on machine Y.", N, POOL_MAX_THREADS_);
 		if(NSlice < 64)
 			ERROR("TAnalysisProcess constructor parameter [2] (slice size) must be bigger than 63 to be efficient.");
@@ -2500,21 +2506,21 @@ template <
 
 		std::unique_ptr<TFile> f = std::make_unique<TFile>( info.out.fname.c_str(), "UPDATE");
 		if(!f)
-			ERROR("Cannot open output file at end to write the single- wise objects. %s", info.out.fname.c_str());
+			ERROR("Cannot open output file at end to write the single- wise objects. {}", info.out.fname);
 		if(f->IsZombie())
-			ERROR("Opened output file at end to write the single- wise objects is zombied?. %s", info.out.fname.c_str());
+			ERROR("Opened output file at end to write the single- wise objects is zombied?. {}", info.out.fname);
 		if(!f->IsOpen())
-			ERROR("Opened output file at end to write the single- wise objects, but is not `IsOpen()` %s", info.out.fname.c_str());
+			ERROR("Opened output file at end to write the single- wise objects, but is not `IsOpen()` {}", info.out.fname);
 		if(!f->IsWritable())
-			ERROR("Opened output file at end to write the single- wise objects, but is not writable? %s", info.out.fname.c_str());
+			ERROR("Opened output file at end to write the single- wise objects, but is not writable? {}", info.out.fname);
 		
 		/* Fold the `Write()` call over all subprocesses in pool[0] */
 		mnd::for_each_in_tuple(process._proc, [&f](auto& subprocess)
 			{
 				/* subprocess: TProcessor<Out(Ins...)>& */
 				for(auto& o : subprocess.out.GetTOnceVec()) {
-					if(!o) ERROR("Requesting to write an object, but is nullptr? Subprocess type: %s",
-						mnd::type_name<decltype(subprocess)>().c_str());
+					if(!o) ERROR("Requesting to write an object, but is nullptr? Subprocess type: {}",
+						mnd::type_name<decltype(subprocess)>());
 					o->Write( f.get() );
 				}
 			}
@@ -2553,7 +2559,7 @@ template <
 				++n_tries;
 			}
 			/* Inspect and warn if somehow pushing a single job needed retries.. */
-			if(n_tries != 0) WARN("SendOneBatch: needed %d retries for worker #%u\n", n_tries, i);
+			if(n_tries != 0) WARN("SendOneBatch: needed {} retries for worker #{}\n", n_tries, i);
 		}
 
 		Stop(); /* This blocks until all the threads are joined. */
@@ -2577,8 +2583,8 @@ template <
 			ref_process.GetEntries(),
 			max_entries
 		);
-		WARN("Starting the analysis with " EMPH1(%lu)
-			" entries, split over " EMPH1(%u) " workers.\n", nentries, N);
+		WARN("Starting the analysis with {} entries, split over {} workers.\n",
+			styled(nentries, mnd::style::bold_cyan), styled(N, mnd::style::bold_cyan));
 
 		ROOT::EnableThreadSafety();
 		for(auto& w : pool)
@@ -2640,7 +2646,7 @@ private:
 	template<typename T>
 	void dyadic_fold(std::vector<T*>&& v) {
 	std::size_t Nv = v.size();
-		if(Nv & (Nv-1)) ERROR("Dyadic fold container size ill-formed, is %zu, but should be power of 2.", Nv);
+		if(Nv & (Nv-1)) ERROR("Dyadic fold container size ill-formed, is {}, but should be power of 2.", Nv);
 
 		if(Nv == 1) return;
 		
@@ -2699,19 +2705,19 @@ struct TAnalysisPool<1, Processors...> final {
 
 		std::unique_ptr<TFile> f = std::make_unique<TFile>( info.out.fname.c_str(), "UPDATE");
 		if(!f || f->IsZombie())
-			ERROR("Cannot open output file at end to write the single- wise objects. %s", info.out.fname.c_str());
+			ERROR("Cannot open output file at end to write the single- wise objects. {}", info.out.fname);
 		if(!f->IsOpen())
-			ERROR("Opened output file at end to write the single- wise objects, but is not `IsOpen()` %s", info.out.fname.c_str());
+			ERROR("Opened output file at end to write the single- wise objects, but is not `IsOpen()` {}", info.out.fname);
 		if(!f->IsWritable())
-			ERROR("Opened output file at end to write the single- wise objects, but is not writable %s", info.out.fname.c_str());
+			ERROR("Opened output file at end to write the single- wise objects, but is not writable {}", info.out.fname);
 		
 		/* Fold the Write call over all subprocesses in pool[0] */
 		mnd::for_each_in_tuple(process._proc /* tuple<TProcessor<Out(Ins..)> */, [&f](auto& subprocess)
 			{
 				/* subprocess: TProcessor<Out(Ins...)>& */
 				for(auto& o : subprocess.out.GetTOnceVec()) {
-					if(!o) ERROR("Requesting to write an object, but is nullptr? Subprocess type: %s",
-						mnd::type_name<decltype(subprocess)>().c_str());
+					if(!o) ERROR("Requesting to write an object, but is nullptr? Subprocess type: {}",
+						mnd::type_name<decltype(subprocess)>());
 					o->Write( f.get() );
 				}
 			}
@@ -2765,7 +2771,8 @@ struct TAnalysisPool<1, Processors...> final {
 			max_entries
 		);
 
-		WARN("Starting the singlethreaded analysis with " EMPH1(%lu) " entries.\n", nentries);
+		WARN("Starting the singlethreaded analysis with {} entries.\n",
+			styled(nentries, mnd::style::bold_cyan));
 		u64 n_print_every = ((NSlice > 0) ? NSlice : 512);
 
 #ifdef MND_HAS_INDICATORS

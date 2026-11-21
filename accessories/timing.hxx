@@ -3,9 +3,8 @@
 #include <chrono>
 #include <string>
 #include <vector>
-#include <cstdio>
 
-#include "typedefs.hxx"
+#include "formatting.hxx"
 
 struct TimePoint {
 	std::chrono::high_resolution_clock::time_point t;
@@ -52,7 +51,10 @@ void PrintElapsed(const TimePoint& end, const TimePoint& start) {
 		elapsed = (std::chrono::duration_cast<us>(end.t - start.t).count());
 		mode_i = 0;
 	}
-	printf("Elapsed time from " EMPH1(%s) " to " EMPH1(%s) ": " EMPH(%.1f) " %s\n", start.tag.c_str(), end.tag.c_str(), elapsed, mode[mode_i]);
+	fmt::print("Elapsed time from {} to {}: {:.1f} {}\n",
+		fmt::styled(start.tag, mnd::style::bold_cyan),
+		fmt::styled(end.tag, mnd::style::bold_cyan),
+		fmt::styled(elapsed, mnd::style::bold_yellow), mode[mode_i]);
 }
 
 template<TimingVariant E = kMILLISECOND>
@@ -64,7 +66,7 @@ void PrintElapsed(const std::vector<TimePoint>& v) {
 template<TimingVariant E = kMILLISECOND>
 void PrintElapsed(std::vector<TimePoint>&& v) {
 	if(v.size() < 2) return;
-	printf("Total execution time: ");
+	fmt::print("Total execution time: ");
 	PrintElapsed<E>(v.back(), v.front());
 }
 
