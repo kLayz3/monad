@@ -937,16 +937,16 @@ struct fmt::formatter<mnd::MeanVar<T>> : fmt::formatter<T> {
 		return fmt::formatter<T>::format(std::sqrt(value.var), ctx);
 	}
 };
+
 template<typename T, typename W>
-struct fmt::formatter<mnd::StatisticalPoint<T,W>>
-	: fmt::formatter< std::common_type_t<T,W> >
-{
-	using C = typename std::common_type_t<T,W>;
+struct fmt::formatter<mnd::StatisticalPoint<T, W>> {
+	constexpr auto parse(fmt::format_parse_context& ctx) {
+		return ctx.begin();
+	}
+
 	template<typename Context>
-	auto format(const mnd::StatisticalPoint<T,W>& point, Context& ctx) const {
-		auto out = fmt::formatter<C>::format(point.value, ctx);
-		ctx.advance_to(fmt::format_to(out, "; "));
-		return fmt::formatter<C>::format(point.weight, ctx);
+	auto format(const mnd::StatisticalPoint<T, W>& point, Context& ctx) const {
+		return fmt::format_to(ctx.out(), "{}; {}", point.value, point.weight);
 	}
 };
 
