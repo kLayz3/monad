@@ -542,6 +542,15 @@ template<
 	}
 }
 
+/* If a type T has a public type alias `Base`, then return an upcast
+ * into that base. NOTE: can be hacked to also downcast hehe :p */
+template<typename T, typename Base = typename remove_cvref_t<T>::Base>
+constexpr decltype(auto) upcast(T& val) noexcept {
+	using ConstBase = std::conditional_t<std::is_const_v<T>, const Base, Base>;
+	using QualifiedBase = std::conditional_t<std::is_volatile_v<T>, volatile ConstBase, ConstBase>;
+	return static_cast<QualifiedBase&>(val);
+}
+
 template<typename T,
 	typename U = remove_cvref_t<T>
 > constexpr int FindIndex(const T& arr, const typename meta::is_an_array<U>::underlying_type& val) noexcept(
