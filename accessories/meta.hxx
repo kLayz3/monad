@@ -167,6 +167,14 @@ struct has_add_div_unary_op<T, std::void_t <
 	>
 >> : std::true_type {};
 
+template<typename , typename , typename , typename = void>
+struct is_comparable : std::false_type {};
+template<typename T, typename U, typename Comparator>
+struct is_comparable<T, U, Comparator, std::enable_if_t<
+	std::is_invocable_r_v<bool, Comparator, const T&, const U&> &&
+	std::is_invocable_r_v<bool, Comparator, const U&, const T&>
+>> : std::true_type {};
+
 } // namespace meta
 
 template<
@@ -464,6 +472,74 @@ template<
 	return detail::map_array(input, fn,
 		std::make_index_sequence<meta::is_an_array<Arr>::size>{}
 	);
+}
+namespace detail {
+
+template<typename Callable, typename Value, typename Result = std::invoke_result_t<Callable&, Value&>>
+constexpr void mutate_element(Callable& fn, Value&& value) noexcept(
+	std::is_nothrow_invocable_v<Callable&, Value&> &&
+	(std::is_void_v<Result> || std::is_nothrow_assignable_v<Value&, Result>)
+) {
+	auto invoke = [&]() constexpr -> decltype(auto) {
+		if constexpr(std::is_member_pointer_v<Callable>)
+			return std::invoke(fn, value);
+		else
+			return fn(value); // Direct calls can be constexpr in C++17. Won't work with std::invoke.
+	};
+
+	if constexpr(std::is_void_v<Result>)
+		invoke();
+	else
+		value = invoke();
+}
+
+template<typename Range, typename Callable,
+	typename Iter = std::decay_t<decltype(std::declval<Range&>().begin())>,
+	typename End = std::decay_t<decltype(std::declval<Range&>().end())>
+> constexpr bool is_nothrow_range_mutation(int ) {
+	return noexcept(Iter(std::declval<Range&>().begin())) &&
+		noexcept(End(std::declval<Range&>().end())) &&
+		noexcept(static_cast<bool>(std::declval<Iter&>() != std::declval<End&>())) &&
+		noexcept(++std::declval<Iter&>()) &&
+		noexcept(mutate_element(std::declval<Callable&>(), *std::declval<Iter&>()));
+}
+
+template<typename Range, typename Callable>
+constexpr bool is_nothrow_range_mutation(...) { return false; }
+
+} // namespace detail
+
+/* Apply fn to each element in place, assigning its result back when fn returns a value,
+ * or directly if fn retuns void. */
+template<
+	typename Range,
+	typename Callable,
+	typename std::enable_if_t<!meta::is_an_array_v<Range> && !std::is_const_v<Range>>* = nullptr
+> void mutate(Range& input, Callable&& fn) noexcept(
+	detail::is_nothrow_range_mutation<Range, Callable>(0)
+) {
+	static_assert(meta::is_range<Range>::value, "Type T must support range iteration.");
+	for(auto&& value : input)
+		detail::mutate_element(fn, value);
+}
+
+template<
+	Unroll U = Unroll::No,
+	typename Arr,
+	typename Callable,
+	typename std::enable_if_t<meta::is_an_array_v<Arr> && !std::is_const_v<Arr>>* = nullptr
+> constexpr void mutate(Arr& input, Callable&& fn) noexcept(
+	meta::is_an_array<Arr>::size == 0 || noexcept(detail::mutate_element(fn, input[std::size_t{}]))
+) {
+	if constexpr(U == Unroll::No) {
+		for(std::size_t i = 0; i < meta::is_an_array<Arr>::size; ++i)
+			detail::mutate_element(fn, input[i]);
+	} else {
+		mnd::static_for_each(input, [&fn](auto& value) constexpr
+			noexcept(noexcept(detail::mutate_element(fn, value))) {
+				detail::mutate_element(fn, value);
+			});
+	}
 }
 
 template<typename T,

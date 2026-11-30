@@ -596,6 +596,13 @@ struct has_copy<T, std::void_t<
 >> : std::true_type {};
 
 template<typename T, typename = void>
+struct has_resize_to : std::false_type {};
+template<typename T>
+struct has_resize_to<T, std::void_t<
+	decltype(std::declval<T&>().ResizeTo(std::declval<const T&>()))
+>> : std::true_type {};
+
+template<typename T, typename = void>
 struct has_set_directory : std::false_type {};
 template<typename T>
 struct has_set_directory<T, std::void_t<
@@ -1049,6 +1056,17 @@ private:
 	void (*_collector)(T&, const T&) = nullptr;
 	T _internal;
 
+	void assign_payload(const T& source) {
+		// ROOT matrices and vectors require matching bounds before assignment.
+		if constexpr(std::is_base_of_v<TObject, T> && mnd::meta::has_resize_to<T>::value)
+			_internal.ResizeTo(source);
+
+		_internal = source;
+
+		if constexpr(mnd::meta::has_set_directory<T>::value)
+			_internal.SetDirectory(nullptr);
+	}
+
 public:
 	using type = T;
 
@@ -1134,71 +1152,32 @@ public:
 		if(!tmp) ERROR("({}) - asked for {} name as key to a static object, got back nullptr.",
 			_name, styled(name, mnd::style::bold_yellow));
 		
-		if constexpr(std::is_base_of_v<TH1, T>) {
+		if constexpr(mnd::meta::has_set_directory<T>::value)
 			tmp->SetDirectory(nullptr);
-			_internal.SetDirectory(nullptr);
-		}
-		
-		if constexpr(std::is_base_of_v<TObject, T>) {
-			// Try calling `Copy` if it exists in the derived class.
-			if constexpr(mnd::meta::has_copy<T>::value)
-				tmp->Copy(_internal);
-			else
-				_internal = *tmp; // deep-copy ; asserted via type traits on the top.
-		}
-		else { // Plain STL-types. std::vector, std::array, etc
+
+		if constexpr(std::is_base_of_v<TObject, T>)
+			assign_payload(*tmp);
+		else
 			_internal = std::move(*tmp);
-		}
-		
-		return (void*)&_internal;
+
+		return &_internal;
 	}
-	
+
 	std::unique_ptr<TOnceBase> Clone() const override {
 		std::unique_ptr<TOnce<T>> copy;
 
-		if constexpr(std::is_base_of_v<TH1, T>) {
-			copy = std::make_unique<TOnce<T>>( this->GetName() );
-			this->_internal.Copy( copy->_internal); /* T& -> TH1& -> TObject& */
-			copy->_internal.SetDirectory(nullptr);
-		}
-
-		else if constexpr(std::is_base_of_v<TObject, T>) {
-			copy = std::make_unique<TOnce<T>>( this->GetName() );
-
-			if constexpr(mnd::meta::has_copy<T>::value)
-				this->_internal.Copy(copy->_internal);
-
-			else { /* virtual TObject* Clone(const char *newname="") const */
-				if constexpr(mnd::meta::has_set_directory<T>::value) /* Reassigning the unique_ptr must not double-free. */
-					copy->_internal.SetDirectory(nullptr);
-
-				/* This calls case [5] ctor of TOnce<T> */
-				copy = std::make_unique<TOnce<T>> (this->GetName(),
-					/* T&& */ *static_cast<T*>( _internal.Clone(this->GetName()) ));
-
-				if constexpr(mnd::meta::has_set_directory<T>::value) /* Reassigning the unique_ptr must not double-free. */
-					copy->_internal.SetDirectory(nullptr);
-			}
-		}
-
-		else if constexpr(std::is_copy_constructible_v<T>) {
+		if constexpr(std::is_copy_constructible_v<T>) {
 			copy = std::make_unique<TOnce<T>>(*this);
-		}
-		else if constexpr(std::is_copy_assignable_v<T>) {
-			if constexpr(!std::is_default_constructible_v<T>) {
-				static_assert(mnd::always_false_v<T>,
-				  "Type T isn't copy constructible, is copy assignable, but not default constructible?");
-			}
+			if constexpr(mnd::meta::has_set_directory<T>::value)
+				copy->_internal.SetDirectory(nullptr);
+		} else {
+			static_assert(std::is_default_constructible_v<T>,
+				"A copy-assignable TOnce payload without a copy constructor must be default constructible.");
 			copy = std::make_unique<TOnce<T>>(this->GetName());
-			copy->_internal = _internal;
-		}
-		else {
-			static_assert(! std::is_copy_assignable_v<T>,
-				"Wrapped type <T> isn't a ROOT object (inherits from TObject), "
-				"and doesn't have copy ctor or copy-assignment operator to clone from!");
+			copy->assign_payload(_internal);
+			copy->_collector = _collector;
 		}
 
-		copy->_collector = this->_collector;
 		return copy;
 	}
 	/* Copy only the payload+collector; retain the destination's address and name.
@@ -1215,11 +1194,8 @@ public:
 		if(cvt == this)
 			return;
 
-		_internal = cvt->_internal;
+		assign_payload(cvt->_internal);
 		_collector = cvt->_collector;
-
-		if constexpr(std::is_base_of_v<TH1, T>)
-			_internal.SetDirectory(nullptr);
 	}
 
 	void Collect(const TOnceBase& rhs) override {

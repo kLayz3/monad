@@ -40,12 +40,12 @@
 
 namespace mnd::style {
 
-inline constexpr auto green        = fmt::fg(fmt::terminal_color::green);
-inline constexpr auto cyan         = fmt::fg(fmt::terminal_color::cyan);
-inline constexpr auto bold_red     = fmt::fg(fmt::terminal_color::bright_red)     | fmt::emphasis::bold;
-inline constexpr auto bold_cyan    = fmt::fg(fmt::terminal_color::bright_cyan)    | fmt::emphasis::bold;
-inline constexpr auto bold_yellow  = fmt::fg(fmt::terminal_color::bright_yellow)  | fmt::emphasis::bold;
-inline constexpr auto bold_magenta = fmt::fg(fmt::terminal_color::bright_magenta) | fmt::emphasis::bold;
+inline constexpr auto green        = ::fmt::fg(::fmt::terminal_color::green);
+inline constexpr auto cyan         = ::fmt::fg(::fmt::terminal_color::cyan);
+inline constexpr auto bold_red     = ::fmt::fg(::fmt::terminal_color::bright_red)     | ::fmt::emphasis::bold;
+inline constexpr auto bold_cyan    = ::fmt::fg(::fmt::terminal_color::bright_cyan)    | ::fmt::emphasis::bold;
+inline constexpr auto bold_yellow  = ::fmt::fg(::fmt::terminal_color::bright_yellow)  | ::fmt::emphasis::bold;
+inline constexpr auto bold_magenta = ::fmt::fg(::fmt::terminal_color::bright_magenta) | ::fmt::emphasis::bold;
 
 } // namespace mnd::style
 
