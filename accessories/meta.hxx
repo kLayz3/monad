@@ -112,6 +112,20 @@ struct is_indexable_range <
 	using underlying_type = typename is_range<T>::underlying_type;
 };
 
+/* Any range, AKA an iterable type other than a C array or std::array
+ * E.g. std::vector|map|list or user-rolled ringbuffer. */
+template<typename, typename = void>
+struct is_dynamic_range : std::false_type {};
+template<typename T>
+struct is_dynamic_range <
+	T,
+	std::enable_if_t <
+		is_range<T>::value && ! is_an_array<remove_cvref_t<T>>::value
+	>
+> : std::true_type {
+	using underlying_type = typename is_range<T>::underlying_type;
+};
+
 template<typename, typename = std::void_t<>>
 struct has_value_type : std::false_type {};
 template<typename U>
@@ -416,9 +430,8 @@ constexpr std::array<T, N> make_filled_array(T value) {
 template<
 	typename Range,
 	typename Callable,
-	typename std::enable_if_t<!meta::is_an_array_v<Range>>* = nullptr
+	typename std::enable_if_t<meta::is_dynamic_range<const Range>::value>* = nullptr
 > auto map(const Range& input, Callable&& fn) {
-	static_assert(meta::is_range<const Range>::value, "Type T must support a const range iteration.");
 	using U = remove_cvref_t<
 		std::invoke_result_t<Callable&, decltype(*std::begin(input))>
 	>;
